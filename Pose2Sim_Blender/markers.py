@@ -26,7 +26,7 @@ import numpy as np
 import re
 import bpy
 import bmesh
-from .common import ShowMessageBox, createMaterial
+from .common import ShowMessageBox, createMaterial, get_fcurves
 from .skeletons import *
 from anytree import  PreOrderIter
 
@@ -176,6 +176,11 @@ def create_armature_trc(armature_tree, armature_name):
             bone.tail = tail_marker.location
             bone.head = head_marker.location
             bone.parent = bones[node.parent.name]
+
+    # Remove bones whose markers were not found (zero length).
+    # Blender 4.x deleted them automatically when leaving edit mode, Blender 5.3 keeps them.
+    for bone in [b for b in armature_data.edit_bones if b.length == 0]:
+        armature_data.edit_bones.remove(bone)
             
 
     # # Constrain bones to sphere animation (pose mode)
@@ -370,7 +375,12 @@ def import_trc(trc_path, direction='zup', target_framerate='auto', armature_type
     elif trc_path.endswith('.c3d'):
         bpy.ops.preferences.addon_enable(module='io_anim_c3d')
         from io_anim_c3d import c3d_importer
-        operator = bpy.types.Operator
+        # c3d_importer.load() calls operator.report(): give it an object that has one
+        # (bpy.types.Operator is a class and has no report method)
+        class C3DReporter:
+            def report(self, type, message):
+                print(f'C3D import {", ".join(sorted(type))}: {message}')
+        operator = C3DReporter()
         # C3Dメタデータによる自動座標変換に任せる
         c3d_importer.load(operator, bpy.context,
                           filepath = trc_path,
@@ -381,8 +391,7 @@ def import_trc(trc_path, direction='zup', target_framerate='auto', armature_type
             if obj.type == 'ARMATURE':
                 armature_object = obj
                 break
-        action = armature_object.animation_data.action
-        for fcurve in action.fcurves:
+        for fcurve in get_fcurves(armature_object):
             for keyframe in fcurve.keyframe_points:
                 keyframe.co.x += 0
 

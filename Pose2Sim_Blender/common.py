@@ -59,3 +59,22 @@ def createMaterial(color=(0.8, 0.8, 0.8, 1), metallic = 0.5, roughness = 0.5):
         matg.roughness = roughness
     
     return matg
+
+def get_fcurves(id_data):
+    '''
+    Return the F-Curves animating id_data (object, camera data, etc.).
+    Blender >= 4.4: slotted actions, read the channelbag of the assigned slot
+    (Action.fcurves was removed in Blender 5.0).
+    Blender < 4.4: legacy Action.fcurves.
+    '''
+
+    anim = id_data.animation_data
+    if anim is None or anim.action is None:
+        return []
+    action = anim.action
+    if bpy.app.version >= (4, 4, 0):
+        from bpy_extras import anim_utils
+        channelbag = anim_utils.action_get_channelbag_for_slot(action, anim.action_slot)
+        if channelbag is not None:
+            return list(channelbag.fcurves)
+    return list(getattr(action, 'fcurves', []))

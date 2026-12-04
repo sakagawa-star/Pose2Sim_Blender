@@ -24,7 +24,7 @@ import numpy as np
 import os
 import toml
 import sys
-from .common import ShowMessageBox
+from .common import ShowMessageBox, get_fcurves
 
 RAY_WIDTH = 0/1000
 COLOR = (0.8, 0.4, 0.1, 0.8)
@@ -80,11 +80,9 @@ def has_keyframe(ob, attr):
     https://blender.stackexchange.com/questions/4994/check-if-a-property-is-animated-or-has-a-driver
     '''
     
-    anim = ob.animation_data
-    if anim is not None and anim.action is not None:
-        for fcu in anim.action.fcurves:
-            if fcu.data_path == attr:
-                return len(fcu.keyframe_points) > 0
+    for fcu in get_fcurves(ob):
+        if fcu.data_path == attr:
+            return len(fcu.keyframe_points) > 0
     return False
     
     
@@ -347,7 +345,7 @@ def retrieveCal_fromScene(cameras):
 
         else:
             K_cam = []
-            for fc in camera.animation_data.action.fcurves:
+            for fc in get_fcurves(camera):
                 if 'lens' in fc.data_path:
                     for key in fc.keyframe_points:                      # each frame
                         lens = key.co[1]
@@ -375,7 +373,7 @@ def retrieveCal_fromScene(cameras):
             t_idx, r_idx, extr_len = 0, 0, 0
             rotation = [[], [], []]
             translation = [[], [], []]
-            for fc in camera_obj.animation_data.action.fcurves:  # each loc and rot
+            for fc in get_fcurves(camera_obj):  # each loc and rot
                 extr_len = len(fc.keyframe_points) if len(fc.keyframe_points) > extr_len else extr_len
                 if 'rotation' in fc.data_path:
                     for key in fc.keyframe_points:                      # each frame
@@ -411,6 +409,14 @@ def write_calibration(calib_params, toml_path):
     '''
     
     S, D, N, K, R, T, P = calib_params
+
+    # numpy scalars -> python floats
+    # (with NumPy 2, as bundled with Blender 5.3, str() would write np.float64(...))
+    def to_list(x):
+        return np.asarray(x, dtype=float).tolist()
+    S = [[int(v) for v in s] for s in S]
+    D, K, R, T = [[to_list(x) for x in param] for param in (D, K, R, T)]
+
     with open(toml_path, 'w+') as cal_f:
         for c in range(len(S)):
             cam_str = f'[{N[c]}]\n'
@@ -558,12 +564,18 @@ def show_images(camera, img_vid_path, single_image=False):
     # Global to local Gizmo
     bpy.data.scenes['Scene'].transform_orientation_slots[1].type = 'LOCAL'
     
-    # load images or video
-    try: # Blender >= 4.2
-        bpy.ops.object.empty_image_add(filepath=img_vid_path)
-    except: # Blender 3.6 to 4.2
-        bpy.ops.object.load_reference_image(filepath=img_vid_path)
-    img = bpy.context.active_object
+    # load images or video as an image empty
+    # (built with the data API: load_reference_image no longer exists in Blender 5.3,
+    # and empty_image_add only runs from a 3D viewport)
+    image = bpy.data.images.load(img_vid_path, check_existing=True)
+    img = bpy.data.objects.new(os.path.basename(img_vid_path), None)
+    img.empty_display_type = 'IMAGE'
+    img.data = image
+    bpy.context.collection.objects.link(img)
+    for ob in bpy.context.view_layer.objects:
+        ob.select_set(False)
+    img.select_set(True)
+    bpy.context.view_layer.objects.active = img
     img.matrix_world = np.eye(4)
     img.empty_image_depth = 'DEFAULT' # overlaid by skeleton, markers, etc.
     if single_image == False:
@@ -652,7 +664,10 @@ def show_images(camera, img_vid_path, single_image=False):
     # image.empty_image_offset[0] = -.5 + img.location[0]
     # image.empty_image_offset[1] = -.5 + img.location[1]
     
-    bpy.ops.object.transform_apply(location=False, scale=True)
+    # Sync matrix_world with the new local transform: the drivers above read the image's
+    # own local Z, which would otherwise come from a stale matrix (bpy.ops.object.transform_apply
+    # used to do this, but in Blender 5.x it also bakes the driven scale into empty_display_size).
+    img.matrix_world = camera.matrix_world @ img.matrix_parent_inverse @ img.matrix_basis
     
     # Make camera the active object instead of the image
     bpy.context.view_layer.objects.active = camera
